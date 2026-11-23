@@ -1,4 +1,4 @@
 interface:
   display_name: "白河组会文献专题汇报skill"
-  short_description: "从本地文献、原图和课题问题制作组会正式汇报、标记讲解版、逐页讲稿及难点页指导。"
-  default_prompt: "用 $baihe-group-meeting-literature-report，根据这个本地文献目录和我的课题问题，做成正式 PPT、标记讲解版和逐页讲稿，并教我怎么讲关键难点页。"
+  short_description: "从本地文献到可上台汇报，配原创教学图、原页标记版和红字重点逐页图解讲稿。"
+  default_prompt: "用 $baihe-group-meeting-literature-report 根据本地资料直接做完整组会，交付正式 PPT 和 PDF、必要的原创教学图、标记讲解版、真实页图配红字重点的零基础讲稿及图源索引。"

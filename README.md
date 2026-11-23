@@ -13,9 +13,9 @@
 |[`baihe-sci-design`](skills/baihe-sci-design/SKILL.md)|科学内容理解、构型与机制设计、FigureSpec与施工交付|
 |[`baihe-sci-vector`](skills/baihe-sci-vector/SKILL.md)|忠实重建或按批准设计生产，AI/PPT原生对象与局部编辑|
 |[`baihe-sci-slides`](skills/baihe-sci-slides/SKILL.md)|科研汇报、原生文字、媒体完整性、稳定引用和局部修订|
-|[`baihe-group-meeting-literature-report`](skills/baihe-group-meeting-literature-report/SKILL.md)|白河组会文献专题汇报，从本地文献到正式 PPT、标记讲解版、逐页讲稿与难点页讲法|
+|[`baihe-group-meeting-literature-report`](skills/baihe-group-meeting-literature-report/SKILL.md)|白河组会文献专题汇报，从本地文献到正式 PPT、原创教学图、标记讲解版和红字重点逐页图解讲稿|
 
-白河组会文献专题汇报是独立的说明型技能，可以让 Codex 直接读取其技能目录，无需安装共享工作台。实际生成和检查文件依赖当前环境的文档与演示工具。
+白河组会文献专题汇报可由 Codex 直接读取整个技能目录，独立使用。定稿后可选用随附的 Windows PowerPoint 工具，同步正式页图、标记讲解版和带红字重点的 Word 讲稿。所需依赖及用法见[讲者材料与同步](skills/baihe-group-meeting-literature-report/references/讲者材料与同步.md)。
 
 ## 开始使用
 
