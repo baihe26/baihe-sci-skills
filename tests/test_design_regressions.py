@@ -167,6 +167,130 @@ class DesignRegressions(unittest.TestCase):
         self.assertIn('cubicBezTo',shapes[obj['id']].element.xml)
         with self.assertRaisesRegex(GateError,'COMMAND_REQUIRES_ILLUSTRATOR'):path_commands('M 0 0 A 10 10 0 0 1 20 20')
 
+    def test_powerpoint_freeform_keeps_quadratic_and_cubic_controls(self):
+        from vector_paths import native_freeform_args, path_commands
+        args = native_freeform_args(path_commands('M 0 6 Q 3 0 9 6 C 12 3 15 0 18 6 Z'), 2)
+        self.assertEqual((args['start_x'], args['start_y']), (0, 12))
+        self.assertTrue(args['close_path'])
+        self.assertEqual(args['nodes'], [
+            dict(segment_type='curve', editing_type='corner', x1=4, y1=4, x2=10, y2=4, x3=18, y3=12),
+            dict(segment_type='curve', editing_type='corner', x1=24, y1=6, x2=30, y2=0, x3=36, y3=12),
+        ])
+        closed = native_freeform_args(path_commands('M 2 4 C 2 6 4 6 2 4 Z'), 1)
+        self.assertFalse(closed['close_path'])  # Ends at the start already.
+        self.assertEqual(len(closed['nodes']), 1)
+
+    def test_native_route_keeps_supported_contours_and_hands_off_other_topologies(self):
+        graph = read(self.scene)
+        geometry = graph['objects'][0]['geometry'] = dict(kind='PATH', data={})
+        for path, supported in [
+            ('M 1 2 L 3 4 C 5 6 7 8 9 10', True),
+            ('M 1 2 Q 3 4 5 6 Z', True),
+            ('M 1 2 L 5 2 L 1 2', False),  # Open with coincident ends.
+            ('M 1 2 L 5 2 Z M 3 2 L 2 1 Z', False),
+            ('M 1 2 Z', False),
+        ]:
+            with self.subTest(path=path):
+                geometry['data']['d'] = path
+                route = capability_route(graph, 'ppt_native')
+                self.assertEqual(not route['unsupported'], supported)
+                self.assertTrue({'portable', 'illustrator'}.issubset(route['alternatives']))
+
+    def test_svg_none_accepts_no_paint_but_detects_added_solid_paint(self):
+        from scientific_gate import validate_scene
+        graph = read(self.scene)
+        plan = read(self.base/'ConstructionPlan.json')
+        spec = read(self.base/'FigureSpec.json')
+        element = plan['elements'][0]
+        obj = next(o for o in graph['objects'] if o['id'] == 'AI_' + element['id'])
+        style = graph['style_tokens'][obj['style_token']]
+        for field in ('fill','stroke'):
+            original=style[field]
+            element[field]='none'
+            for absent in (None,'none'):
+                style[field]=absent
+                self.assertEqual(validate_scene(spec,plan,graph)['status'],'PASS')
+            style[field]='#FFFFFF'
+            with self.assertRaisesRegex(GateError,'SCENE_ELEMENT_STYLE_CONFLICT/'+field):
+                validate_scene(spec,plan,graph)
+            element[field]=style[field]=original
+
+    def test_move_component_and_its_named_relation_endpoints(self):
+        before=read(self.scene)
+        delta=[-18,7]
+        changes=[dict(object_id='AI_fig_A',fields=dict(translate_px=delta))]
+        changes.extend(dict(object_id=r['id'],fields=dict(follow_group_translation=True)) for r in before['arrow_objects'])
+        report=revise(self.scene,self.request(self.scene,changes),self.root/'整组移动')
+        graph=read(self.root/'整组移动/IllustratorSceneGraph.json')
+        self.assertEqual(set(report['changed_object_ids']),{'AI_box_A','AI_text_A','AI_R1','AI_R2'})
+        self.assertEqual(graph['objects'][1],before['objects'][1])
+        for old,new in zip(before['arrow_objects'],graph['arrow_objects']):
+            points=copy.deepcopy(old['geometry']['data']['points'])
+            index=0 if old['source_id']=='AI_fig_A' else -1
+            points[index]=[a+b for a,b in zip(points[index],delta)]
+            self.assertEqual(new['geometry']['data']['points'],points)
+        self.assertEqual(graph['text_objects'][0]['geometry']['data']['x'],before['text_objects'][0]['geometry']['data']['x']-18)
+
+    def test_common_motion_and_overlapping_component_requests(self):
+        from refinement import _expand_group_moves
+        graph=read(self.scene)
+        changes=[dict(object_id=id,fields=dict(translate_px=[1,4])) for id in ('AI_fig_A','AI_fig_B')]
+        follow=dict(object_id='AI_R2',fields=dict(follow_group_translation=True))
+        checked={'retained_assets':{'assets':[]}}
+        resolved=_expand_group_moves([follow,*changes],graph,checked)
+        points=graph['arrow_objects'][1]['geometry']['data']['points']
+        self.assertEqual(resolved[-1]['fields']['points_px'],[[x+1,y+4] for x,y in points])
+        leaf=dict(object_id='AI_box_A',fields=dict(translate_px=[1,4]))
+        with self.assertRaisesRegex(GateError,'OVERLAPPING_GROUP_MOVES'):
+            _expand_group_moves([leaf,*changes],graph,checked)
+        styled=dict(object_id='AI_box_A',fields=dict(stroke_width=3))
+        merged=_expand_group_moves([styled,*changes],graph,checked)
+        box=next(c for c in merged if c['object_id']=='AI_box_A')
+        self.assertEqual(box['fields'],dict(translate_px=[1,4],stroke_width=3))
+        with self.assertRaisesRegex(GateError,'NO_MOVED_ENDPOINT'):
+            _expand_group_moves([follow],graph,checked)
+        with self.assertRaisesRegex(GateError,'ASSETS_REQUIRES_NATIVE_ROUTE'):
+            _expand_group_moves(changes,graph,{'retained_assets':{'assets':[{'group_id':'AI_fig_B'}]}})
+
+    def test_translate_closed_and_open_bezier_contours_without_changing_handles(self):
+        from refinement import _geometry_patch
+        from vector_paths import path_commands
+        data='M 2 4 C 10 7 14 2 16 7 Q 20 8 20 12 Z M 4 5 L 9 9'
+        obj=dict(geometry=dict(kind='PATH',data=dict(d=data)),bbox=[2,2,20,12])
+        element={}
+        _geometry_patch(obj,element,'translate_px',[3,-2])
+        expected=[(cmd,[n+(3 if i%2==0 else -2) for i,n in enumerate(nums)]) for cmd,nums in path_commands(data)]
+        self.assertEqual(path_commands(element['data']['d']),expected)
+        self.assertEqual(obj['bbox'],[5,0,23,10])
+
+    def test_endpoint_gap_inside_parent_panel_and_unrelated_neighbour(self):
+        from refinement import _check_relation_endpoints
+        graph=read(self.scene)
+        graph['groups'].append(dict(id='panel',bbox=[0,0,900,500]))
+        graph['parent_child'].extend(dict(parent_id='panel',child_id=id) for id in ('AI_fig_A','AI_fig_B'))
+        graph['arrow_objects'][0]['geometry']['data']['points'][0]=[301,220]
+        self.assertTrue(_check_relation_endpoints(graph,graph,{}, {'AI_R1'}))
+        graph['groups'].append(dict(id='other',bbox=[300,210,310,230]))
+        with self.assertRaisesRegex(GateError,'ENDPOINT_OWNER_CONFLICT'):
+            _check_relation_endpoints(graph,graph,{}, {'AI_R1'})
+
+    def test_illustrator_connection_uses_only_the_selected_host(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import illustrator_native as native
+        helper = SimpleNamespace(app=Mock(return_value='running'))
+        bridge = SimpleNamespace(illustrator=Mock(return_value='default'))
+        with patch.object(native, 'CONFIG', {}), patch.object(native, 'load_file', side_effect=[helper, bridge]):
+            self.assertEqual(native.existing(), ('default', helper))
+            helper.app.assert_not_called()
+        with patch.object(native, 'CONFIG', {'illustrator_connection': 'running_helper'}):
+            with patch.object(native, 'load_file', return_value=helper) as load:
+                self.assertEqual(native.existing(), ('running', helper))
+                self.assertEqual(load.call_count, 1)
+            with patch.object(native, 'load_file', return_value=SimpleNamespace()):
+                with self.assertRaisesRegex(GateError, 'RUNNING_HELPER_REQUIRES_APP'):
+                    native.existing()
+
     def test_missing_gradient_renderer_does_not_emit_a_black_fallback(self):
         from design_preview import raster_svg
         from unittest.mock import patch

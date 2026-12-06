@@ -39,11 +39,16 @@ def from_scene(graph):
     rows = []
     for key in ('objects', 'arrow_objects', 'text_objects'):
         for o in graph[key]:
-            text = key == 'text_objects'
-            relation = key == 'arrow_objects'
+            if key == 'text_objects':
+                treatment, editability = 'native_text', 'TEXT'
+            elif key == 'arrow_objects':
+                treatment, editability = 'editable_path', 'PATH_NODES_SCRIPT_MAINTAINED'
+            elif o.get('geometry', {}).get('kind') == 'PATH':
+                treatment, editability = 'editable_path', 'PATH_NODES'
+            else:
+                treatment, editability = 'native_geometry', 'MOVE_SCALE_STYLE'
             rows.append(dict(id=o['id'], source_ref=dict(scientific_refs=o['scientific_refs'], layer_id=o['layer_id']),
-                             output_ids=[o['id']], treatment='native_text' if text else 'editable_path' if relation else 'native_geometry',
-                             editability='TEXT' if text else 'PATH_NODES_SCRIPT_MAINTAINED' if relation else 'MOVE_SCALE_STYLE',
+                             output_ids=[o['id']], treatment=treatment, editability=editability,
                              uncertain=False, review_status='PENDING'))
     ledger = dict(schema_version='element-ledger-0.1', required_ids=[r['id'] for r in rows],
                   native_required_ids=[r['id'] for r in rows], elements=rows,

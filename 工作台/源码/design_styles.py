@@ -69,11 +69,27 @@ def schema_projection(graph):
     return clone
 
 
+def text_font_overrides(plan):
+    """Return the explicitly chosen typefaces, keyed by native text identity."""
+    fonts = {}
+    for element in plan['elements']:
+        if 'font_family' not in element:
+            continue
+        family = element['font_family']
+        if element['kind'] != 'TEXT' or not isinstance(family, str) or not family.strip() or not family.isprintable():
+            raise GateError('TEXT_FONT_FAMILY_INVALID: ' + element['id'])
+        fonts['AI_' + element['id']] = family.strip()
+    return fonts
+
+
 def apply_plan_styles(plan, graph):
     """The old compiler hardcodes opacity/relations; restore declared presentation."""
     elements = {'AI_' + e['id']: e for e in plan['elements']}
     relations = {r['relation_id']: r for r in plan['relations']}
+    fonts = text_font_overrides(plan)
     for obj in [*graph['objects'], *graph['text_objects'], *graph['arrow_objects']]:
+        if obj['id'] in fonts:
+            obj['font_family'] = fonts[obj['id']]
         source = relations[obj['relation_id']].get('style', {}) if 'relation_id' in obj else elements[obj['id']]
         planned=relations[obj['relation_id']] if 'relation_id' in obj else elements[obj['id']]
         if 'z_order' in planned:
@@ -102,12 +118,18 @@ def capability_route(graph, requested='portable', retained_assets=False):
     requirements = set()
     kinds = {o['geometry']['kind'] for k in ('objects', 'text_objects', 'arrow_objects') for o in graph[k]}
     if 'PATH' in kinds:
-        from vector_paths import path_commands
-        try:
-            for o in graph['objects']:
-                if o['geometry']['kind']=='PATH':path_commands(o['geometry']['data'].get('d'))
+        from vector_paths import path_commands, native_freeform_args
+        for obj in graph['objects']:
+            if obj['geometry']['kind'] != 'PATH':
+                continue
+            try:
+                commands = path_commands(obj['geometry']['data'].get('d'))
+            except GateError:
+                requirements.add('svg_path')
+                continue
             requirements.add('editable_bezier_path')
-        except GateError:requirements.add('svg_path')
+            if native_freeform_args(commands, 1) is None:
+                requirements.add('general_path_topology')
     if kinds - {'RECT', 'ELLIPSE', 'POLYLINE', 'TEXT', 'PATH'}: requirements.add('custom_geometry')
     if graph.get('asset_refs') or graph.get('clipping'): requirements.add('scene_assets_or_clip')
     if retained_assets: requirements.add('retained_image')
@@ -116,9 +138,9 @@ def capability_route(graph, requested='portable', retained_assets=False):
         if style.get('opacity', 1) != 1: requirements.add('opacity')
         if 'fill_gradient' in style: requirements.add(style['fill_gradient']['kind'] + '_gradient')
     capabilities = {
-        'portable': {'opacity', 'linear_gradient', 'radial_gradient', 'retained_image', 'editable_bezier_path'},
-        'illustrator': {'opacity', 'linear_gradient', 'radial_gradient', 'svg_path', 'editable_bezier_path'},
-        'ppt_native': {'opacity'},
+        'portable': {'opacity', 'linear_gradient', 'radial_gradient', 'retained_image', 'editable_bezier_path', 'general_path_topology'},
+        'illustrator': {'opacity', 'linear_gradient', 'radial_gradient', 'svg_path', 'editable_bezier_path', 'general_path_topology'},
+        'ppt_native': {'opacity', 'editable_bezier_path'},
     }
     if requested not in capabilities: raise GateError('UNKNOWN_VECTOR_BACKEND')
     missing = requirements - capabilities[requested]

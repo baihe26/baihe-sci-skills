@@ -3,22 +3,45 @@ This is a contract adapter, not another COM server or drawing engine.
 """
 from paths import *
 from core import writable,source,GateError
+import time
 
 JS = r'''
 function sameImport(n,id){return n===id||n===id.replace(/_/g,' ');}
-function unique(items,id,alias){var found=[];for(var i=0;i<items.length;i++)if(alias?sameImport(items[i].name,id):items[i].name===id)found.push(items[i]);if(found.length!==1)throw Error('IDENTITY_MISSING_OR_AMBIGUOUS '+id+' count='+found.length);return found[0];}
+function unique(items,id,alias){var found=[];for(var i=0;i<items.length;i++)if(alias?sameImport(items[i].name,id):items[i].name===id)found.push(items[i]);if(found.length!==1)throw Error('IDENTITY_MISSING_OR_AMBIGUOUS '+id+' count='+found.length+' collection='+items.typename+' total='+items.length);return found[0];}
 function xy(a){return [Number(a[0]),Number(a[1])];}
 function bounds(o){var b=o.geometricBounds;return [Number(b[0]),Number(b[1]),Number(b[2]),Number(b[3])];}
 function note(o,id,role,g,sha){var source=null,all=g.groups.concat(g.objects).concat(g.arrow_objects).concat(g.text_objects);for(var i=0;i<all.length;i++)if(all[i].id===id)source=all[i];o.note=JSON.stringify({semantic_id:id,role:role,scene_sha256:sha,source_layer_id:source.layer_id,scientific_refs:source.scientific_refs||[],source_id:source.source_id||null,target_id:source.target_id||null,relation_id:source.relation_id||null,epistemic_status:source.epistemic_status||null,binding:'SceneGraph + scientific_binding sidecar'});}
 function members(d,id){return unique(d.groupItems,id,false);}
-function openOwned(path){var wanted=new File(path).fsName.toLowerCase();for(var i=0;i<app.documents.length;i++){var p=null;try{p=app.documents[i].fullName.fsName.toLowerCase();}catch(e){}if(p===wanted)throw Error('DOCUMENT_ALREADY_OPEN_SAFE_STOP '+path);}return app.open(new File(path));}
+function openOwned(path){
+ var file=new File(path),wanted=file.fsName.toLowerCase();
+ for(var i=0;i<app.documents.length;i++){
+  var p=null;try{p=app.documents[i].fullName.fsName.toLowerCase();}catch(e){}
+  if(p===wanted)throw Error('DOCUMENT_ALREADY_OPEN_SAFE_STOP '+path);
+ }
+ var doc=app.open(file);
+ if(/\.ai$/i.test(path)){
+  if(doc.fullName.fsName.toLowerCase()!==wanted)throw Error('ILLUSTRATOR_OPENED_OTHER_DOCUMENT');
+  app.redraw();
+  // A newly opened document may be addressable before its artwork is available.
+  var first=(graph.groups&&graph.groups[0])||(graph.objects&&graph.objects[0])||
+            (graph.arrow_objects&&graph.arrow_objects[0])||(graph.text_objects&&graph.text_objects[0]);
+  if(first){
+   var expectedText=first.geometry&&first.geometry.kind==='TEXT',deadline=(new Date()).getTime()+2000;
+   while((new Date()).getTime()<deadline){
+    try{(expectedText?doc.textFrames:doc.groupItems).getByName(first.id);break;}
+    catch(e){$.sleep(50);app.redraw();}
+   }
+  }
+ }
+ return doc;
+}
 function rgb(hex){var c=new RGBColor();c.red=parseInt(hex.substr(1,2),16);c.green=parseInt(hex.substr(3,2),16);c.blue=parseInt(hex.substr(5,2),16);return c;}
 function nativePaths(v){var result=[];function walk(o){if(o.typename==='PathItem'){result.push(o);return;}if(o.typename==='CompoundPathItem'){for(var j=0;j<o.pathItems.length;j++)result.push(o.pathItems[j]);return;}if(o.typename==='GroupItem')for(var j=0;j<o.pageItems.length;j++)walk(o.pageItems[j]);}walk(v);return result;}
-function bindScene(d,g,sha){var mapping=[];
- for(var i=0;i<g.groups.length;i++){var item=g.groups[i],v=unique(d.groupItems,item.id,true),old=v.name;v.name=item.id;note(v,item.id,'semantic_group',g,sha);mapping.push({id:item.id,imported_name:old,native_name:v.name,planned_name:item.name});}
+function bindScene(d,g,sha,aliases){var mapping=[];function imported(id){return aliases[id]||id;}
+ for(var i=0;i<g.groups.length;i++){var item=g.groups[i],v=unique(d.groupItems,imported(item.id),true),old=v.name;v.name=item.id;note(v,item.id,'semantic_group',g,sha);mapping.push({id:item.id,imported_name:old,native_name:v.name,planned_name:item.name});}
  var objs=g.objects.concat(g.arrow_objects);
- for(var i=0;i<objs.length;i++){var item=objs[i],v=unique(d.groupItems,item.id+'_semantic',true),old=v.name;v.name=item.id;note(v,item.id,'semantic_object',g,sha);mapping.push({id:item.id,imported_name:old,native_name:v.name});}
- for(var i=0;i<g.text_objects.length;i++){var item=g.text_objects[i],v=unique(d.textFrames,item.id,true),old=v.name;v.name=item.id;note(v,item.id,'live_text',g,sha);mapping.push({id:item.id,imported_name:old,native_name:v.name});var wrap=unique(d.groupItems,item.id+'_semantic',true);wrap.name=item.id+'__text_container';}
+ for(var i=0;i<objs.length;i++){var item=objs[i],v=unique(d.groupItems,imported(item.id+'_semantic'),true),old=v.name;v.name=item.id;note(v,item.id,'semantic_object',g,sha);mapping.push({id:item.id,imported_name:old,native_name:v.name});}
+ for(var i=0;i<g.text_objects.length;i++){var item=g.text_objects[i],v=unique(d.textFrames,imported(item.id),true),old=v.name;v.name=item.id;note(v,item.id,'live_text',g,sha);mapping.push({id:item.id,imported_name:old,native_name:v.name});var wrap=unique(d.groupItems,imported(item.id+'_semantic'),true);wrap.name=item.id+'__text_container';}
  return mapping;
 }
 function rgbValue(c){if(!c)return null;var o={type:c.typename};if(c.typename==='RGBColor'){o.r=c.red;o.g=c.green;o.b=c.blue;}else if(c.typename==='GrayColor')o.gray=c.gray;return o;}
@@ -50,30 +73,59 @@ function moveWithRelations(d,g,gid,dx,dy){var v=members(d,gid);v.translate(dx,dy
 '''
 
 def existing():
-    bridge=load_file('existing_illustrator_bridge',VECTOR/'bridge/illustrator_bridge.py')
     helper=load_file('existing_vector_helpers',VECTOR_HELPERS)
+    connection = CONFIG.get('illustrator_connection', 'bridge')
+    if connection == 'running_helper':
+        attach = getattr(helper, 'app', None)
+        if not callable(attach):
+            raise GateError('ILLUSTRATOR_RUNNING_HELPER_REQUIRES_APP')
+        return attach(), helper
+    if connection != 'bridge':
+        raise GateError('UNKNOWN_ILLUSTRATOR_CONNECTION: ' + str(connection))
+    bridge=load_file('existing_illustrator_bridge',VECTOR/'bridge/illustrator_bridge.py')
     return bridge.illustrator(),helper
 
 def execute(body,graph,**values):
     app,helper=existing()
     prefix='var graph='+json.dumps(graph,ensure_ascii=False)+';'
     for key,value in values.items():
-        prefix+='var '+key+'='+json.dumps(str(value).replace('\\','/'),ensure_ascii=False)+';'
+        literal=value if isinstance(value,dict) else str(value).replace('\\','/')
+        prefix+='var '+key+'='+json.dumps(literal,ensure_ascii=False)+';'
     script=helper.JS_HELPERS+JS+prefix+'''\n(function(){var previous=app.userInteractionLevel;app.userInteractionLevel=UserInteractionLevel.DONTDISPLAYALERTS;try{\n'''+body+'''\n}catch(e){return out({native_error:String(e),line:e.line,stage:typeof stage==='undefined'?'not_recorded':stage});}finally{app.userInteractionLevel=previous;}})();'''
     result=json.loads(app.DoJavaScript(script))
     if 'native_error' in result:raise GateError(json.dumps(result,ensure_ascii=False))
     return result
 
-def production(svg,scene_path,out):
+def production(svg,scene_path,out,import_ids=None):
     graph=read(scene_path);out=writable(out)
-    result=execute('''var stage='open';var d=openOwned(input);try{stage='bind';var mapping=bindScene(d,graph,sceneSha);stage='state';var before=state(d,graph);stage='checks';var checks=contractChecks(d,graph),ok=true;for(var k in checks)if(!checks[k])ok=false;stage='export';if(ok)exports(d,stem);stage='done';return out({mapping:mapping,before:before,checks:checks,exported:ok,closed_owned_document:true});}finally{d.close(SaveOptions.DONOTSAVECHANGES);}''',graph,input=svg,sceneSha=sha(scene_path),stem=out/'可编辑图')
+    result=execute('''var stage='open';var d=openOwned(input);try{stage='bind';var mapping=bindScene(d,graph,sceneSha,importIds);stage='state';var before=state(d,graph);stage='checks';var checks=contractChecks(d,graph),ok=true;for(var k in checks)if(!checks[k])ok=false;stage='export';if(ok)exports(d,stem);stage='done';return out({mapping:mapping,before:before,checks:checks,exported:ok,closed_owned_document:true});}finally{d.close(SaveOptions.DONOTSAVECHANGES);}''',graph,input=svg,sceneSha=sha(scene_path),importIds=import_ids or {},stem=out/'可编辑图')
     save(out/'原生绑定与尺寸检查.json',result)
     if not all(result['checks'].values()):raise GateError('NATIVE_CONTRACT_FAILED: '+str(out/'原生绑定与尺寸检查.json'))
     return result
 
 def reopen(scene_path,out):
     graph=read(scene_path);out=writable(out);dest=out/'独立客户端重开';dest.mkdir()
-    result=execute('''var d=openOwned(input);try{var current=state(d,graph),checks=contractChecks(d,graph);exports(d,stem);return out({snapshot:current,checks:checks,independent_python_client:true,closed_owned_document:true});}finally{d.close(SaveOptions.DONOTSAVECHANGES);}''',graph,input=out/'可编辑图.ai',stem=dest/'重开验证')
+    body = '''var stage='open';var d=openOwned(input);try{
+        stage='read';
+        if((graph.groups.length||graph.objects.length||graph.arrow_objects.length)&&d.groupItems.length===0)
+            return out({empty_reopen_collection:'groupItems'});
+        if(graph.text_objects.length&&d.textFrames.length===0)
+            return out({empty_reopen_collection:'textFrames'});
+        var current=state(d,graph),checks=contractChecks(d,graph);
+        stage='export';exports(d,stem);
+        return out({snapshot:current,checks:checks,independent_python_client:true,closed_owned_document:true});
+    }finally{d.close(SaveOptions.DONOTSAVECHANGES);}'''
+    for attempt in (1, 2):
+        result = execute(body, graph, input=out/'可编辑图.ai', stem=dest/'重开验证')
+        empty = result.get('empty_reopen_collection')
+        if not empty:
+            result['read_attempts'] = attempt
+            break
+        if attempt == 2:
+            raise GateError('NATIVE_REOPEN_EXPECTED_COLLECTION_EMPTY: ' + empty)
+        # The owned file is closed. Yield outside Illustrator's JSX execution,
+        # then read it in a new COM call. No export took place on this branch.
+        time.sleep(0.25)
     save(dest/'原生重开检查.json',result)
     if not all(result['checks'].values()):raise GateError('NATIVE_REOPEN_CONTRACT_FAILED')
     return result

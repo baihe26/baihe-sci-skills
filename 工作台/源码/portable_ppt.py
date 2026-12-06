@@ -96,6 +96,8 @@ def tag_scene(slide,shapes,scene_path,checked,slide_id):
 
 
 def draw_scene(prs, g, checked, scene_path):
+    from design_styles import text_font_overrides
+    fonts = text_font_overrides(read(Path(scene_path).parent/'ConstructionPlan.json'))
     from pptx import Presentation
     from pptx.util import Pt
     from pptx.enum.shapes import MSO_AUTO_SHAPE_TYPE, MSO_CONNECTOR
@@ -124,7 +126,7 @@ def draw_scene(prs, g, checked, scene_path):
         if hasattr(shape,'fill'):
             if style.get('fill') and style['fill']!='none':shape.fill.solid();shape.fill.fore_color.rgb=color(style['fill'])
             else:shape.fill.background()
-        if style.get('stroke') and style.get('stroke_width',0)>0:
+        if style.get('stroke') not in (None,'none') and style.get('stroke_width',0)>0:
             shape.line.color.rgb=color(style['stroke']);shape.line.width=Pt(style['stroke_width']*scale)
         else:shape.line.fill.background()
         from design_styles import validate_style
@@ -165,7 +167,7 @@ def draw_scene(prs, g, checked, scene_path):
             if style.get('opacity',1)!=1:
                 rgb=run._r.get_or_add_rPr().find('.//{http://schemas.openxmlformats.org/drawingml/2006/main}srgbClr')
                 alpha=OxmlElement('a:alpha');alpha.set('val',str(round(style['opacity']*100000)));rgb.append(alpha)
-            east_asian=OxmlElement('a:ea');east_asian.set('typeface','Microsoft YaHei');run._r.get_or_add_rPr().append(east_asian)
+            east_asian=OxmlElement('a:ea');east_asian.set('typeface',fonts.get(obj['id'], 'Microsoft YaHei'));run._r.get_or_add_rPr().append(east_asian)
         elif kind in ('RECT','ELLIPSE'):
             from vector_svg import ellipse_rect
             x,y,w,h=(d['x'],d['y'],d['width'],d['height']) if kind=='RECT' else ellipse_rect(d)

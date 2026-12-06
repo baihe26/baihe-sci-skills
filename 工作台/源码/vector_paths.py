@@ -31,6 +31,44 @@ def path_commands(value):
     return result
 
 
+def native_freeform_args(commands, scale):
+    """Map one contour to PowerPoint FreeformBuilder, preserving Bézier handles.
+
+    Return None when the builder would join separate subpaths, implicitly close
+    an open loop, or create a shape without any drawable segment.
+    """
+    start = commands[0][1]
+    closed = commands[-1][0] == 'Z'
+    segments = commands[1:-1] if closed else commands[1:]
+    if not segments or any(cmd not in ('L', 'Q', 'C') for cmd, _ in segments):
+        return None
+    if not closed and segments[-1][1][-2:] == start:
+        return None
+
+    nodes = []
+    current = start
+    for cmd, values in segments:
+        end = values[-2:]
+        if cmd == 'L':
+            nodes.append(dict(segment_type='line', x1=end[0]*scale, y1=end[1]*scale))
+        else:
+            if cmd == 'Q':
+                control = values[:2]
+                # Exact degree elevation, with the same curve at every parameter.
+                first = [(p + 2*q)/3 for p, q in zip(current, control)]
+                second = [(p + 2*q)/3 for p, q in zip(end, control)]
+            else:
+                first, second = values[:2], values[2:4]
+            nodes.append(dict(segment_type='curve', editing_type='corner',
+                              x1=first[0]*scale, y1=first[1]*scale,
+                              x2=second[0]*scale, y2=second[1]*scale,
+                              x3=end[0]*scale, y3=end[1]*scale))
+        current = end
+    # ConvertToShape already closes a contour whose last node is its first.
+    return dict(start_x=start[0]*scale, start_y=start[1]*scale, nodes=nodes,
+                close_path=closed and current != start)
+
+
 def draw_path(slide, data, box, scale):
     """Return an editable shape with cubic/quadratic control points intact."""
     from pptx.util import Pt

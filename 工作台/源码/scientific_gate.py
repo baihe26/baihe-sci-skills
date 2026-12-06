@@ -165,9 +165,13 @@ def validate_scene(spec, plan, graph):
         mapping[identity] = matches[0]
     primitives = indexed([*graph['objects'], *graph['text_objects']])
     expected_primitives = {'AI_' + e['id']: e for e in plan['elements']}
+    from design_styles import text_font_overrides
+    fonts = text_font_overrides(plan)
     same(set(expected_primitives), set(primitives), 'SCENE_ELEMENT_SET_CONFLICT')
     for identity, element in expected_primitives.items():
         native = primitives[identity]
+        if identity in fonts:
+            same(fonts[identity], native.get('font_family'), 'SCENE_TEXT_FONT_CONFLICT')
         same(element['kind'], native['geometry']['kind'], 'SCENE_ELEMENT_KIND_CONFLICT')
         style = graph['style_tokens'][native['style_token']]
         from design_styles import validate_style
@@ -177,7 +181,11 @@ def validate_scene(spec, plan, graph):
             # ignoring its plan stroke. Preserve that established representation.
             if field == 'stroke' and element['kind'] == 'TEXT':
                 continue
-            same(element.get(field), style.get(field), 'SCENE_ELEMENT_STYLE_CONFLICT/' + field)
+            expected, actual = element.get(field), style.get(field)
+            # The compiler represents an absent SVG fill or stroke as a null paint.
+            if expected == 'none':expected = None
+            if actual == 'none':actual = None
+            same(expected, actual, 'SCENE_ELEMENT_STYLE_CONFLICT/' + field)
         same(element.get('opacity',1),style.get('opacity',1),'SCENE_ELEMENT_OPACITY_CONFLICT')
         same(element.get('fill_gradient'),style.get('fill_gradient'),'SCENE_ELEMENT_GRADIENT_CONFLICT')
         same(element.get('stroke_width',0),style.get('stroke_width',0),'SCENE_ELEMENT_STROKE_WIDTH_CONFLICT')

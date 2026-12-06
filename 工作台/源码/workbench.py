@@ -156,6 +156,7 @@ def main():
             result=preflight(a.out,a.scene,a.spec,a.plan,a.binding)
         elif a.revise:
             if not a.scene:raise GateError('REVISION_SCENE_REQUIRED')
+            check_stage(context,'vector')
             require_parent_match(context,a.scene)
             from refinement import revise
             result=revise(a.scene,a.revise,a.out)
@@ -189,7 +190,10 @@ def main():
     elif module=='designer' and all([a.spec,a.plan,a.binding]):cmd=[str(PLOT_PY),str(ROOT/'源码/designer_adapter.py'),a.spec,a.plan,a.binding,str(out)]
     elif module=='vector' and a.scene_deck:cmd=[str(PORTABLE_PY),str(ROOT/'源码/portable_deck.py'),a.scene_deck,str(out)]
     elif module=='vector' and a.scene:cmd=[str(PORTABLE_PY if a.backend=='portable' else PYTHON),str(ROOT/('源码/portable_ppt.py' if a.backend=='portable' else '源码/scene_ppt_adapter.py' if a.target=='ppt' else '源码/vector_adapter.py')),a.scene,str(out),*([a.source_image] if a.source_image else [])]
-    elif module=='ppt' and a.manifest:cmd=[str(PYTHON),str(ROOT/'源码/ppt_adapter.py'),a.manifest,str(out),a.mode]
+    elif module=='ppt' and a.manifest:
+        from ppt_canvas import manifest_canvas_points
+        manifest_canvas_points(read(a.manifest))
+        cmd=[str(PYTHON),str(ROOT/'源码/ppt_adapter.py'),a.manifest,str(out),a.mode]
     else:cmd=None
     if cmd:
         if out.exists():raise FileExistsError(out)

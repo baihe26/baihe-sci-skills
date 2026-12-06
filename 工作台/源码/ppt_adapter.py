@@ -2,6 +2,7 @@ from paths import *
 from core import writable,GateError,source
 import asyncio,zipfile,shutil,contextlib
 from coordination import single_writer
+from ppt_canvas import apply_manifest_canvas, manifest_canvas_points
 sys.path.insert(0,str(STUDIO/'03_POC/source'))
 from live_studio import with_backend
 from manifest_contract import validate
@@ -24,7 +25,9 @@ def native_verify(path,out):
     return native_audit.verify(path,'原生检查')
 @single_writer
 def build(manifest_path,out,mode='FAST'):
-    m=read(manifest_path);validate(m);out=writable(out)
+    m=read(manifest_path)
+    canvas = manifest_canvas_points(m)
+    validate(m);out=writable(out)
     if out.exists():raise FileExistsError(out)
     for s in m['slides']:
         for o in s['objects']:
@@ -33,6 +36,12 @@ def build(manifest_path,out,mode='FAST'):
     ensure_owned(target)
     async def run(b):
         await b.create(target)
+        # b.call addresses this new presentation by path, before it has slides.
+        try:
+            await apply_manifest_canvas(b, canvas)
+        except Exception:
+            await b.call('ppt_close_presentation', {'save_changes': False}, allow_failure=True)
+            raise
         for slide in m['slides']:
             await b.add_slide()
             for o in slide['objects']:

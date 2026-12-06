@@ -8,6 +8,7 @@ from coordination import single_writer
 from scientific_gate import validate_pack
 from processing_ledger import from_scene
 from native_connectors import rectangle_connector_plan,bind_native
+from vector_paths import path_commands, native_freeform_args
 @single_writer
 def produce(scene_path,out,source_png=None):
     scene_path=Path(scene_path).resolve();source_png=Path(source_png).resolve() if source_png else None
@@ -21,12 +22,13 @@ def produce(scene_path,out,source_png=None):
     if graph['asset_refs'] or graph['clipping']:raise GateError('COMPLEX_SCENE_SAFE_LEGACY_HANDOFF_REQUIRED')
     if graph['canvas']['unit']!='px' or graph['canvas']['origin']!='TOP_LEFT':raise GateError('COORDINATE_CONTRACT_UNSUPPORTED')
     import jsonschema
-    from design_styles import schema_projection,capability_route
+    from design_styles import schema_projection,capability_route,text_font_overrides
+    fonts = text_font_overrides(read(scene_path.parent/'ConstructionPlan.json'))
     jsonschema.validate(schema_projection(graph),read(HANDOFF/'schemas/illustrator_scene_graph.schema.json'))
     route=capability_route(graph,'ppt_native')
     if route['unsupported']:raise GateError('NATIVE_BACKEND_HANDOFF_REQUIRED: '+json.dumps(route,ensure_ascii=False))
     items=[*graph['objects'],*graph['arrow_objects'],*graph['text_objects']]
-    if any(o['geometry']['kind'] not in ('RECT','ELLIPSE','POLYLINE','TEXT') for o in items):raise GateError('COMPLEX_PATH_SAFE_LEGACY_HANDOFF_REQUIRED')
+    if any(o['geometry']['kind'] not in ('RECT','ELLIPSE','POLYLINE','TEXT','PATH') for o in items):raise GateError('COMPLEX_PATH_SAFE_LEGACY_HANDOFF_REQUIRED')
     scale=graph['geometry']['coordinate_transform']['scale_pt_per_px'];w=graph['canvas']['width']*scale;h=graph['canvas']['height']*scale
     connectors=rectangle_connector_plan(graph);binding_results=[]
     out.mkdir(parents=True);target=out/'可编辑示意图.pptx';journal=Journal(out/'恢复日志.jsonl',sha(scene_path))
@@ -38,6 +40,9 @@ def produce(scene_path,out,source_png=None):
         await b.add_slide();s=p.Slides(1);s.Tags.Add('STUDIO_SLIDE_ID','SCENE')
         for o in sorted(items,key=lambda v:v['z_order']):
             style=graph['style_tokens'][o['style_token']];kind=o['geometry']['kind'];d=o['geometry']['data'];token=journal.begin('SCENE',dict(id=o['id'],geometry=o['geometry']))
+            fill = style.get('fill')
+            if fill == 'none' or kind == 'POLYLINE':
+                fill = None
             bbox=[o['bbox'][0]*scale,o['bbox'][1]*scale,(o['bbox'][2]-o['bbox'][0])*scale,(o['bbox'][3]-o['bbox'][1])*scale]
             if kind=='TEXT':
                 # Data x/y are text anchor and baseline; adapt to native textbox bounding rect.
@@ -45,29 +50,49 @@ def produce(scene_path,out,source_png=None):
                 x=d['x']*scale-(width/2 if d['anchor']=='middle' else width if d['anchor']=='end' else 0)
                 await b.object(dict(id=o['id'],type='text',text=text,bbox=[x,(d['y']-d['font_size'])*scale,width,size*1.5],size=size,color=(style['fill'] or '#263238').lstrip('#')))
             elif kind in ('RECT','ELLIPSE'):
-                r=await b.object(dict(id=o['id'],type='shape',shape_b='oval' if kind=='ELLIPSE' else 'rectangle',bbox=bbox,text='',fill=(style['fill'] or '#FFFFFF').lstrip('#')))
+                r=await b.object(dict(id=o['id'],type='shape',shape_b='oval' if kind=='ELLIPSE' else 'rectangle',bbox=bbox,text='',fill=(fill or '#FFFFFF').lstrip('#')))
+            elif kind == 'PATH':
+                args = native_freeform_args(path_commands(d['d']), scale)
+                if args is None:
+                    raise GateError('PATH_TOPOLOGY_REQUIRES_PORTABLE_PPT_OR_ILLUSTRATOR')
+                await b.call('ppt_build_freeform', dict(slide_index=1, shape_name=o['id'], **args))
+                q = s.Shapes(o['id'])
+                b.names[o['id']] = {'name': q.Name, 'index': None}
             else:
                 pts=d['points']
                 if o['id'] in connectors:
                     q=s.Shapes.AddConnector(1,pts[0][0]*scale,pts[0][1]*scale,pts[-1][0]*scale,pts[-1][1]*scale);q.Name=o['id']
                 else:r=await b.call('ppt_build_freeform',dict(slide_index=1,start_x=pts[0][0]*scale,start_y=pts[0][1]*scale,nodes=[dict(segment_type='line',x1=x*scale,y1=y*scale) for x,y in pts[1:]],shape_name=o['id']))
-                q=s.Shapes(o['id']);q.Fill.Visible=0
+                q=s.Shapes(o['id'])
                 if d.get('encoding') in ('solid_arrow','dashed_arrow'):q.Line.EndArrowheadStyle=3
                 if d.get('encoding')=='inhibition_bar':raise GateError('INHIBITION_REQUIRES_EXPLICIT_BAR_PRIMITIVE')
                 b.names[o['id']]={'name':q.Name,'index':None}
             ref=b.names[o['id']];q=s.Shapes(ref['index']) if ref.get('index') else s.Shapes(ref['name']);q.Name=o['id'];q.Tags.Add('STUDIO_ID',o['id'])
             if kind=='TEXT':
-                q.TextFrame.TextRange.Font.Name=o.get('font_family','Arial');q.TextFrame.TextRange.Font.NameFarEast='Microsoft YaHei'
+                q.TextFrame.TextRange.Font.Name=o.get('font_family','Arial')
+                q.TextFrame.TextRange.Font.NameFarEast=fonts.get(o['id'], 'Microsoft YaHei')
                 for side in ('MarginLeft','MarginRight','MarginTop','MarginBottom'):setattr(q.TextFrame,side,0)
                 q.TextFrame.TextRange.ParagraphFormat.Alignment={'start':1,'middle':2,'end':3}.get(d.get('anchor','start'),1)
             q.Tags.Add('SCIENTIFIC_REFS',','.join(o['scientific_refs']));q.Tags.Add('SCENE_SHA256',sha(scene_path))
             for key,value in object_tags(trace_contract,o['id']).items():q.Tags.Add(key,value)
             if kind!='TEXT':
-                q.Line.Visible=-1 if style.get('stroke') else 0
-                if style.get('stroke'):q.Line.ForeColor.RGB=color(style['stroke'].lstrip('#'));q.Line.Weight=style['stroke_width']*scale
-                if d.get('dash'):q.Line.DashStyle=4
-                q.Fill.Transparency=1-style.get('opacity',1)
-                q.Line.Transparency=1-style.get('opacity',1)
+                stroke = style.get('stroke')
+                if stroke == 'none' or style['stroke_width'] == 0:
+                    stroke = None
+                transparency = 1 - style.get('opacity', 1)
+                # Setting Transparency on a hidden paint turns it back on in Office.
+                q.Fill.Visible = -1 if fill else 0
+                if fill:
+                    q.Fill.Solid()
+                    q.Fill.ForeColor.RGB = color(fill.lstrip('#'))
+                    q.Fill.Transparency = transparency
+                q.Line.Visible = -1 if stroke else 0
+                if stroke:
+                    q.Line.ForeColor.RGB = color(stroke.lstrip('#'))
+                    q.Line.Weight = style['stroke_width']*scale
+                    q.Line.Transparency = transparency
+                    if d.get('dash'):
+                        q.Line.DashStyle = 4
             elif style.get('opacity',1)!=1:
                 q.TextFrame2.TextRange.Font.Fill.Transparency=1-style['opacity']
             journal.commit(token,q.Id)
